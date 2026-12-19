@@ -7,6 +7,7 @@
 #   ./sandbox stop       stop the sandbox (everything is kept)
 #   ./sandbox status     show whether it runs and whether SSH works
 #   ./sandbox shell      open a terminal inside the sandbox
+#   ./sandbox codex      install OpenAI's Codex in the sandbox and sign in (for the ChatGPT app)
 #   ./sandbox doctor     check the whole setup and say what is wrong, if anything
 #   ./sandbox update     rebuild the image, keep installed tools and settings
 #   ./sandbox uninstall  remove the sandbox and its disk (SHARED_WITH_AI is kept)
@@ -213,6 +214,39 @@ cmd_shell() {
   exec ssh -F "$SSH_CONFIG" "$NAME"
 }
 
+cmd_codex() {
+  need_docker
+  container_running || fail "The sandbox is not running. Run: ./sandbox setup"
+  ssh_works || fail "The SSH connection fails. Run: ./sandbox doctor"
+  R() { ssh -F "$SSH_CONFIG" -o BatchMode=yes "$NAME" "$@"; }
+  R 'test -x /usr/local/bin/ai-sandbox-codex' </dev/null \
+    || fail "This sandbox was set up with an older version. Run ./sandbox setup once, then try again."
+
+  say "Installing Codex inside the sandbox (OpenAI's official installer, about 0.5 GB)..."
+  R 'ai-sandbox-codex install' </dev/null || fail "Installing Codex failed, see the text above."
+
+  if R 'ai-sandbox-codex status' </dev/null; then
+    say "Codex is already signed in."
+  elif [ -t 0 ]; then
+    say ""
+    say "Now sign in. A web address and a code appear below: open the address in"
+    say "your browser, log in to ChatGPT and type in the code."
+    say ""
+    if ! ssh -t -F "$SSH_CONFIG" "$NAME" 'ai-sandbox-codex login'; then
+      say ""
+      say "Signing in did not work. Device code login may be switched off for your"
+      say "account: in ChatGPT, open Settings > Security and enable it, then run this again."
+      exit 1
+    fi
+  else
+    say "Codex is installed but not signed in. Run this in a terminal to sign in: ./sandbox codex"
+    return 0
+  fi
+  say ""
+  say "Codex is ready. In the ChatGPT app, open Settings > Connections, enable the"
+  say "host \"$NAME\" and choose a folder under /home/ai/SHARED_WITH_AI."
+}
+
 # --- doctor -----------------------------------------------------------------
 
 PROBLEMS=0
@@ -394,8 +428,9 @@ case "${1:-}" in
   stop)      cmd_stop ;;
   status)    cmd_status ;;
   shell)     cmd_shell ;;
+  codex)     cmd_codex ;;
   doctor)    cmd_doctor ;;
   update)    cmd_update ;;
   uninstall) cmd_uninstall ;;
-  *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -20,9 +20,10 @@ RUN useradd --create-home --uid "${AI_UID}" --shell /bin/bash ai \
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY codex-helper.sh /usr/local/bin/ai-sandbox-codex
 # Remove Windows line endings, in case the files were checked out on Windows.
-RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /etc/ssh/sshd_config \
-    && chmod 755 /usr/local/bin/entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /usr/local/bin/ai-sandbox-codex /etc/ssh/sshd_config \
+    && chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/ai-sandbox-codex
 
 EXPOSE 22
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

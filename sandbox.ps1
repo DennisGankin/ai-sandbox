@@ -6,6 +6,7 @@
 #   .\sandbox.cmd stop       stop the sandbox (everything is kept)
 #   .\sandbox.cmd status     show whether it runs and whether SSH works
 #   .\sandbox.cmd shell      open a terminal inside the sandbox
+#   .\sandbox.cmd codex      install OpenAI's Codex in the sandbox and sign in (for the ChatGPT app)
 #   .\sandbox.cmd doctor     check the whole setup and say what is wrong, if anything
 #   .\sandbox.cmd update     rebuild the image, keep installed tools and settings
 #   .\sandbox.cmd uninstall  remove the sandbox and its disk (SHARED_WITH_AI is kept)
@@ -300,6 +301,39 @@ function Cmd-Uninstall {
     Say "The sandbox is removed. Your folder $SharedDir was not touched."
 }
 
+function Cmd-Codex {
+    Need-Docker
+    Need-Ssh
+    if (-not (Container-Running)) { Fail "The sandbox is not running. Run: $Me setup" }
+    if (-not (Ssh-Works)) { Fail "The SSH connection fails. Run: $Me doctor" }
+    if ((In-Sandbox 'test -x /usr/local/bin/ai-sandbox-codex').Code -ne 0) {
+        Fail "This sandbox was set up with an older version. Run $Me setup once, then try again."
+    }
+    Say "Installing Codex inside the sandbox (OpenAI's official installer, about 0.5 GB)..."
+    $r = In-Sandbox 'ai-sandbox-codex install'
+    if ($r.Out) { Say $r.Out }
+    if ($r.Code -ne 0) { Fail 'Installing Codex failed, see the text above.' }
+
+    if ((In-Sandbox 'ai-sandbox-codex status').Code -eq 0) {
+        Say 'Codex is already signed in.'
+    } else {
+        Say ''
+        Say 'Now sign in. A web address and a code appear below: open the address in'
+        Say 'your browser, log in to ChatGPT and type in the code.'
+        Say ''
+        & ssh -t -F $SshConfig $Name 'ai-sandbox-codex login'
+        if ($LASTEXITCODE -ne 0) {
+            Say ''
+            Say 'Signing in did not work. Device code login may be switched off for your'
+            Say 'account: in ChatGPT, open Settings > Security and enable it, then run this again.'
+            exit 1
+        }
+    }
+    Say ''
+    Say 'Codex is ready. In the ChatGPT app, open Settings > Connections, enable the'
+    Say "host `"$Name`" and choose a folder under /home/ai/SHARED_WITH_AI."
+}
+
 # --- doctor -------------------------------------------------------------------
 
 $script:Problems = 0
@@ -468,11 +502,12 @@ switch ($Command) {
     'stop'      { Cmd-Stop }
     'status'    { Cmd-Status }
     'shell'     { Cmd-Shell }
+    'codex'     { Cmd-Codex }
     'doctor'    { Cmd-Doctor }
     'update'    { Cmd-Setup -Pull }
     'uninstall' { Cmd-Uninstall }
     default {
-        Get-Content $MyInvocation.MyCommand.Path | Select-Object -Skip 3 -First 8 | ForEach-Object { $_ -replace '^# ?', '' }
+        Get-Content $MyInvocation.MyCommand.Path | Select-Object -Skip 3 -First 9 | ForEach-Object { $_ -replace '^# ?', '' }
         exit 1
     }
 }

@@ -37,7 +37,8 @@ This is a prototype. Read this table before relying on it.
 | macOS, Apple silicon, Docker Desktop | Yes: the full test script, and sessions from the Claude desktop app |
 | Windows 10 / 11 | **No.** The Windows scripts were written without a Windows machine |
 | Linux, Intel Macs | No |
-| ChatGPT / Codex app, VS Code | No. They document SSH connections, but nobody has tried them with this |
+| ChatGPT / Codex app | Partly: Codex installs and runs inside the sandbox. Signing in and a session from the app have not been tried |
+| VS Code | No. It documents SSH connections, but nobody has tried it with this |
 
 ## What you need
 
@@ -67,9 +68,12 @@ This is a prototype. Read this table before relying on it.
      automatically on first connect.
    - **VS Code:** with the *Remote - SSH* extension, connect to the host
      `ai-sandbox`.
-   - **ChatGPT / Codex app:** install and sign in to Codex inside the sandbox
-     once (see *Commands* for how to open a terminal in it), then add the SSH
-     host `ai-sandbox` under Settings > Connections.
+   - **ChatGPT / Codex app:** unlike Claude, it does not install its agent in
+     the sandbox by itself. Double-click *Add Codex (ChatGPT) to AI sandbox*
+     once: it installs Codex inside the sandbox and shows a web address and a
+     code to sign in with your ChatGPT account. Then, in the app, open
+     Settings > Connections and enable the host `ai-sandbox`. If signing in
+     fails, enable device code login in ChatGPT under Settings > Security.
 
 On Linux, or if you prefer a terminal, step 3 is `./sandbox setup`.
 
@@ -111,6 +115,11 @@ What this means in practice:
   not protect what you hand to the agent.
 - The app itself still runs on your computer. Connectors and similar features
   that you switch on in the app are not limited by the sandbox.
+- Codex normally adds a sandbox of its own around each command, which also
+  blocks the internet. That inner sandbox cannot start inside the container,
+  so *Add Codex* switches it off (`sandbox_mode = "danger-full-access"` in
+  Codex's settings inside the sandbox). Codex then has the same limits as any
+  other agent here: the container, with open internet.
 - On macOS and Windows, Docker runs containers inside a virtual machine. On
   Linux a container shares the system kernel with your computer, which is a
   weaker barrier.
@@ -146,6 +155,7 @@ terminal. On Windows, type `.\sandbox.cmd` instead of `./sandbox`.
 
 ```
 ./sandbox setup      set up or repair the sandbox
+./sandbox codex      install Codex in the sandbox and sign in (for the ChatGPT app)
 ./sandbox doctor     check everything and say what is wrong, if anything
 ./sandbox status     one line: running or not
 ./sandbox start      start the sandbox
@@ -191,7 +201,7 @@ check.
 | `Mac/`, `Windows/` | The files to double-click |
 | `sandbox` | The script behind them, for macOS and Linux |
 | `sandbox.ps1`, `sandbox.cmd` | The same for Windows |
-| `Dockerfile`, `sshd_config`, `entrypoint.sh` | What the container consists of |
+| `Dockerfile`, `sshd_config`, `entrypoint.sh`, `codex-helper.sh` | What the container consists of |
 | `tests/smoke.sh` | The test script |
 
 ## Licence
