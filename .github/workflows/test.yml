@@ -1,0 +1,23 @@
+name: test
+on:
+  push:
+  pull_request:
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test (builds a test sandbox and checks it)
+        run: tests/smoke.sh
+  windows-syntax:
+    # GitHub's Windows machines cannot run Linux containers, so this only
+    # checks that the PowerShell script has no syntax errors.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse sandbox.ps1 with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\sandbox.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; exit 1 }

@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+# ai-sandbox: run AI agents in a container and connect to it from your normal
+# desktop app over SSH. The container sees one folder: SHARED_WITH_AI.
+#
+#   ./sandbox setup      build the sandbox, create the key and the SSH host entry
+#   ./sandbox start      start the sandbox
+#   ./sandbox stop       stop the sandbox (everything is kept)
+#   ./sandbox status     show whether it runs and whether SSH works
+#   ./sandbox shell      open a terminal inside the sandbox
+#   ./sandbox doctor     check the whole setup and say what is wrong, if anything
+#   ./sandbox update     rebuild the image, keep installed tools and settings
+#   ./sandbox uninstall  remove the sandbox and its disk (SHARED_WITH_AI is kept)
+set -euo pipefail
+
+NAME="${AI_SANDBOX_NAME:-ai-sandbox}"
+IMAGE="${AI_SANDBOX_IMAGE:-ai-sandbox:local}"
+HOME_VOLUME="$NAME-home"
+KEYS_VOLUME="$NAME-hostkeys"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONF_DIR="${AI_SANDBOX_CONF:-$HOME/.ai-sandbox}"
+SHARED_DIR="${AI_SANDBOX_SHARED:-$HOME/SHARED_WITH_AI}"
+SSH_CONFIG="${AI_SANDBOX_SSH_CONFIG:-$HOME/.ssh/config}"
+PORT="${AI_SANDBOX_PORT:-2222}"
+
+KEY="$CONF_DIR/id_ed25519"
+KNOWN_HOSTS="$CONF_DIR/known_hosts"
+AUTH_DIR="$CONF_DIR/authorized_keys.d"
+BEGIN_MARK="# >>> $NAME >>>"
+END_MARK="# <<< $NAME <<<"
+
+say()  { printf '%s\n' "$*"; }
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || fail "Docker is not installed."
+  docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start Docker Desktop and try again."
+}
+
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }
+
+container_exists()  { docker container inspect "$NAME" >/dev/null 2>&1; }
+container_running() { [ "$(docker container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = "true" ]; }
+
+build_image() {
+  local uid=1000
+  # On Linux the shared folder keeps the laptop's user id; match it.
+  if [ "$(uname -s)" = "Linux" ]; then uid="$(id -u)"; fi
+  say "Building the sandbox image (the first time takes a few minutes)..."
+  docker build --quiet --build-arg "AI_UID=$uid" -t "$IMAGE" "$SCRIPT_DIR" >/dev/null
+}
+
+make_key() {
+  mkdir -p "$CONF_DIR" "$AUTH_DIR"
+  chmod 700 "$CONF_DIR"
+  if [ ! -f "$KEY" ]; then
+    # A key used only for this sandbox. No passphrase, so apps can connect
+    # without asking; it gives access to nothing but the local container.
+    ssh-keygen -q -t ed25519 -N "" -C "ai-sandbox-client" -f "$KEY"
+  fi
+  cp "$KEY.pub" "$AUTH_DIR/ai"
+  chmod 644 "$AUTH_DIR/ai"
+}
+
+create_container() {
+  mkdir -p "$SHARED_DIR"
+  docker run -d \
+    --name "$NAME" \
+    --hostname "$NAME" \
+    --restart unless-stopped \
+    --security-opt no-new-privileges \
+    --cap-drop ALL \
+    --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
+    --cap-add NET_BIND_SERVICE --cap-add AUDIT_WRITE --cap-add KILL \
+    -p "127.0.0.1:${PORT}:22" \
+    -v "${HOME_VOLUME}:/home/ai" \
+    -v "${KEYS_VOLUME}:/etc/ssh/hostkeys" \
+    -v "${AUTH_DIR}:/etc/ssh/authorized_keys:ro" \
+    -v "${SHARED_DIR}:/home/ai/SHARED_WITH_AI" \
+    "$IMAGE" >/dev/null
+}
+
+wait_for_sshd() {
+  local i
+  for i in $(seq 1 30); do
+    if docker exec "$NAME" test -f /etc/ssh/hostkeys/ssh_host_ed25519_key.pub 2>/dev/null \
+       && docker exec "$NAME" pgrep -x sshd >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  fail "The sandbox did not start. See: docker logs $NAME"
+}
+
+write_known_hosts() {
+  # Take the host key straight from the container, so the first connection
+  # needs no "are you sure?" question and cannot be answered wrongly.
+  local pub
+  pub="$(docker exec "$NAME" cat /etc/ssh/hostkeys/ssh_host_ed25519_key.pub | awk '{print $1" "$2}')"
+  printf '[127.0.0.1]:%s %s\n' "$PORT" "$pub" > "$KNOWN_HOSTS"
+  chmod 600 "$KNOWN_HOSTS"
+}
+
+host_block() {
+  cat <<EOF
+$BEGIN_MARK
+Host $NAME
+    HostName 127.0.0.1
+    Port $PORT
+    User ai
+    IdentityFile $KEY
+    IdentitiesOnly yes
+    UserKnownHostsFile $KNOWN_HOSTS
+    StrictHostKeyChecking yes
+    ForwardAgent no
+$END_MARK
+EOF
+}
+
+strip_block() {
+  # Print the SSH config without our block.
+  awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
+    $0 == b {skip=1; next}
+    $0 == e {skip=0; next}
+    !skip {print}
+  ' "$1"
+}
+
+write_ssh_config() {
+  local dir tmp
+  dir="$(dirname "$SSH_CONFIG")"
+  mkdir -p "$dir"; chmod 700 "$dir" 2>/dev/null || true
+  tmp="$(mktemp)"
+  if [ -f "$SSH_CONFIG" ]; then
+    [ -f "$SSH_CONFIG.before-ai-sandbox" ] || cp -p "$SSH_CONFIG" "$SSH_CONFIG.before-ai-sandbox"
+    # Our entry goes first, so general settings further down cannot override it.
+    { host_block; echo; strip_block "$SSH_CONFIG" | sed -e '/./,$!d'; } > "$tmp"
+  else
+    host_block > "$tmp"
+  fi
+  cat "$tmp" > "$SSH_CONFIG"
+  rm -f "$tmp"
+  chmod 600 "$SSH_CONFIG"
+}
+
+remove_ssh_config() {
+  [ -f "$SSH_CONFIG" ] || return 0
+  local tmp; tmp="$(mktemp)"
+  strip_block "$SSH_CONFIG" | sed -e '/./,$!d' > "$tmp"
+  cat "$tmp" > "$SSH_CONFIG"
+  rm -f "$tmp"
+}
+
+ssh_works() {
+  ssh -F "$SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=5 "$NAME" true >/dev/null 2>&1
+}
+
+cmd_setup() {
+  need_docker
+  build_image
+  make_key
+  if container_exists; then docker rm -f "$NAME" >/dev/null; fi
+  if port_in_use; then
+    fail "Port $PORT on this computer is used by another program. Pick another one, for example: AI_SANDBOX_PORT=2223 ./sandbox setup"
+  fi
+  create_container
+  wait_for_sshd
+  write_known_hosts
+  write_ssh_config
+  if ssh_works; then
+    say ""
+    say "The sandbox is running."
+    say "  Shared folder on this computer:  $SHARED_DIR"
+    say "  Same folder inside the sandbox:  /home/ai/SHARED_WITH_AI"
+    say "  SSH host name for your apps:     $NAME"
+    say ""
+    say "In your AI app, add an SSH connection to the host \"$NAME\" and open"
+    say "a project folder under /home/ai/SHARED_WITH_AI."
+  else
+    fail "The sandbox runs, but the SSH connection failed. Try: ssh -v $NAME"
+  fi
+}
+
+cmd_start() {
+  need_docker
+  container_exists || fail "The sandbox is not set up yet. Run: ./sandbox setup"
+  docker start "$NAME" >/dev/null
+  wait_for_sshd
+  say "The sandbox is running."
+}
+
+cmd_stop() {
+  need_docker
+  container_exists || { say "The sandbox is not set up."; return 0; }
+  docker stop "$NAME" >/dev/null
+  say "The sandbox is stopped. Installed tools and settings are kept."
+}
+
+cmd_status() {
+  need_docker
+  if ! container_exists; then say "Not set up. Run: ./sandbox setup"; return 0; fi
+  if container_running; then
+    if ssh_works; then say "Running, SSH connection works (host: $NAME)."
+    else say "Running, but the SSH connection fails. Try: ssh -v $NAME"; fi
+  else
+    say "Stopped. Run: ./sandbox start"
+  fi
+  say "Shared folder: $SHARED_DIR"
+}
+
+cmd_shell() {
+  exec ssh -F "$SSH_CONFIG" "$NAME"
+}
+
+# --- doctor -----------------------------------------------------------------
+
+PROBLEMS=0
+WARNINGS=0
+d_ok()   { say "  ok       $*"; }
+d_hint() { local l; for l in "$@"; do say "           -> $l"; done; }
+d_bad()  { say "  PROBLEM  $1"; shift; d_hint "$@"; PROBLEMS=$((PROBLEMS + 1)); }
+d_warn() { say "  warning  $1"; shift; d_hint "$@"; WARNINGS=$((WARNINGS + 1)); }
+
+d_summary() {
+  say ""
+  if [ "$PROBLEMS" -gt 0 ]; then
+    say "$PROBLEMS problem(s) found. Fix the first one and run ./sandbox doctor again."
+    exit 1
+  elif [ "$WARNINGS" -gt 0 ]; then
+    say "The sandbox works. $WARNINGS warning(s), see above."
+  else
+    say "Everything looks fine."
+  fi
+  exit 0
+}
+
+cmd_doctor() {
+  local v free mounts line type src dst rw extra port_line key_now key_known
+
+  say "ai-sandbox doctor"
+  say "  system   $(uname -s) $(uname -m)"
+  say ""
+
+  # 1. Programs on this computer
+  if command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; then
+    d_ok "SSH client is installed"
+  else
+    d_bad "The SSH client (ssh, ssh-keygen) is missing" "Install OpenSSH, then run this again."
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    d_bad "Docker is not installed" "Install Docker Desktop: https://www.docker.com/products/docker-desktop/"
+    d_summary
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    d_bad "Docker is installed but not running" "Start Docker Desktop, wait until it says it is running, then run this again."
+    d_summary
+  fi
+  v="$(docker version -f '{{.Server.Version}}' 2>/dev/null || true)"
+  d_ok "Docker is running (version ${v:-unknown})"
+  if [ "$(docker info -f '{{.OSType}}' 2>/dev/null)" != "linux" ]; then
+    d_bad "Docker is set to Windows containers" "Switch Docker Desktop to Linux containers."
+    d_summary
+  fi
+
+  free="$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print int($4/1024/1024)}')"
+  if [ -n "$free" ] && [ "$free" -lt 3 ]; then
+    d_warn "Only ${free} GB free on this computer" "The sandbox needs about 3 GB. Free some space."
+  else
+    d_ok "Free disk space on this computer: ${free:-?} GB"
+  fi
+
+  # 2. The sandbox itself
+  if ! container_exists; then
+    if port_in_use; then
+      d_warn "Port $PORT is used by another program" "Set up with another port: AI_SANDBOX_PORT=2223 ./sandbox setup"
+    fi
+    d_bad "The sandbox is not set up" "Run: ./sandbox setup"
+    d_summary
+  fi
+  if ! container_running; then
+    d_bad "The sandbox is stopped" "Run: ./sandbox start"
+    d_summary
+  fi
+  d_ok "The sandbox is running"
+
+  port_line="$(docker port "$NAME" 22/tcp 2>/dev/null | head -n 1)"
+  case "$port_line" in
+    "127.0.0.1:$PORT") d_ok "Reachable only from this computer ($port_line)" ;;
+    127.0.0.1:*)       d_warn "The sandbox listens on $port_line, but this script expects port $PORT" "Run: ./sandbox setup" ;;
+    *)                 d_bad "The sandbox is reachable from the network ($port_line)" "Run: ./sandbox setup" ;;
+  esac
+
+  # 3. What the sandbox can see of this computer
+  extra=0
+  mounts="$(docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Source}}|{{.Destination}}|{{.RW}};{{end}}' "$NAME" | tr ';' '\n')"
+  while IFS='|' read -r type src dst rw; do
+    [ "$type" = "bind" ] || continue
+    case "$dst" in
+      /home/ai/SHARED_WITH_AI) d_ok "Shared folder: ${src#/host_mnt}" ;;
+      /etc/ssh/authorized_keys)
+        [ "$rw" = "false" ] || { d_bad "The login key folder is writable from inside the sandbox" "Run: ./sandbox setup"; } ;;
+      *) extra=1; d_bad "The sandbox can also see: $src" "This was not created by this script. Run: ./sandbox setup" ;;
+    esac
+  done <<EOF
+$mounts
+EOF
+  [ "$extra" -eq 0 ] && d_ok "Nothing else from this computer is visible inside"
+
+  # 4. Keys and SSH settings
+  if [ ! -f "$KEY" ] || [ ! -f "$KEY.pub" ]; then
+    d_bad "The login key is missing ($KEY)" "Run: ./sandbox setup"
+    d_summary
+  fi
+  if cmp -s "$KEY.pub" "$AUTH_DIR/ai"; then d_ok "Login key is in place"
+  else d_bad "The sandbox does not know the login key" "Run: ./sandbox setup"; fi
+
+  if [ -f "$SSH_CONFIG" ] && grep -qxF "$BEGIN_MARK" "$SSH_CONFIG"; then
+    v=" $(ssh -F "$SSH_CONFIG" -G "$NAME" 2>/dev/null | awk '$1=="hostname"||$1=="port"||$1=="user" {printf "%s=%s ", $1, $2}')"
+    if [[ "$v" == *" user=ai "* && "$v" == *" hostname=127.0.0.1 "* && "$v" == *" port=$PORT "* ]]; then
+      d_ok "SSH host entry \"$NAME\" is in $SSH_CONFIG"
+    else
+      d_bad "Another entry in $SSH_CONFIG overrides the \"$NAME\" entry" "Run: ./sandbox setup (it moves the entry to the top)"
+    fi
+  else
+    d_bad "The SSH host entry \"$NAME\" is missing in $SSH_CONFIG" "Run: ./sandbox setup"
+  fi
+
+  key_now="$(docker exec "$NAME" cat /etc/ssh/hostkeys/ssh_host_ed25519_key.pub 2>/dev/null | awk '{print $2}')"
+  key_known="$(awk '{print $3}' "$KNOWN_HOSTS" 2>/dev/null | head -n 1)"
+  if [ -n "$key_now" ] && [ "$key_now" = "$key_known" ]; then d_ok "The identity of the sandbox is known"
+  else d_bad "The identity of the sandbox changed since setup" "Run: ./sandbox setup"; fi
+
+  # 5. The connection, as an app would use it
+  if ! ssh_works; then
+    d_bad "The SSH connection fails" "Run: ./sandbox setup" "If it still fails, send the output of: ssh -v $NAME"
+    d_summary
+  fi
+  d_ok "SSH connection works"
+  S() { ssh -n -F "$SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=5 "$NAME" "$@" 2>/dev/null; }
+
+  if [ "$(S id -u)" != "0" ] && [ "$(S 'grep -c "^NoNewPrivs:.1" /proc/self/status')" = "1" ]; then
+    d_ok "The agent has no administrator rights inside the sandbox"
+  else
+    d_bad "The agent could get administrator rights inside the sandbox" "Run: ./sandbox setup"
+  fi
+
+  v=".ai-sandbox-check-$$"
+  if S "touch SHARED_WITH_AI/$v" && [ -e "$SHARED_DIR/$v" ]; then
+    d_ok "Files written in the sandbox appear in the shared folder"
+  else
+    d_bad "The shared folder does not work" "In Docker Desktop, check Settings > Resources > File sharing includes $SHARED_DIR" "Then run: ./sandbox setup"
+  fi
+  rm -f "$SHARED_DIR/$v" 2>/dev/null || S "rm -f SHARED_WITH_AI/$v" || true
+
+  free="$(S 'df -Pk /home/ai | tail -n 1' | awk '{print int($4/1024/1024)}')"
+  if [ -n "$free" ] && [ "$free" -lt 2 ]; then
+    d_warn "Only ${free} GB free inside the sandbox" "Apps need about 1 GB to install their agent. Free space in Docker Desktop."
+  else
+    d_ok "Free disk space inside the sandbox: ${free:-?} GB"
+  fi
+
+  if S 'curl -sS -o /dev/null -m 8 https://api.anthropic.com'; then
+    d_ok "Internet access from the sandbox works"
+  else
+    d_warn "No internet access from the sandbox" "AI apps need it to reach their service. Check VPN or proxy settings."
+  fi
+
+  say ""
+  say "  Reminder: in your AI app, check that the session runs on \"$NAME\", not on \"Local\"."
+  d_summary
+}
+
+cmd_update() {
+  need_docker
+  make_key
+  docker build --pull --quiet -t "$IMAGE" "$SCRIPT_DIR" >/dev/null
+  cmd_setup
+}
+
+cmd_uninstall() {
+  need_docker
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker volume rm "$HOME_VOLUME" "$KEYS_VOLUME" >/dev/null 2>&1 || true
+  docker image rm "$IMAGE" >/dev/null 2>&1 || true
+  remove_ssh_config
+  rm -rf "$CONF_DIR"
+  say "The sandbox is removed. Your folder $SHARED_DIR was not touched."
+}
+
+case "${1:-}" in
+  setup)     cmd_setup ;;
+  start)     cmd_start ;;
+  stop)      cmd_stop ;;
+  status)    cmd_status ;;
+  shell)     cmd_shell ;;
+  doctor)    cmd_doctor ;;
+  update)    cmd_update ;;
+  uninstall) cmd_uninstall ;;
+  *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

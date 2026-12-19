@@ -1,0 +1,30 @@
+# SSH server inside the sandbox. Key login only, only the user "ai".
+Port 22
+ListenAddress 0.0.0.0
+
+# The host key lives on its own volume so it survives a rebuild of the image.
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key
+
+PermitRootLogin no
+AllowUsers ai
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+UsePAM no
+StrictModes no
+
+# The key is provided by the setup script and is read-only inside the sandbox.
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+
+# Apps copy their helper programs over SFTP.
+Subsystem sftp internal-sftp
+
+# Nothing in the sandbox should reach back to the laptop.
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no
+
+PrintMotd no
+AcceptEnv LANG LC_*
