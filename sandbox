@@ -7,7 +7,7 @@
 #   ./sandbox stop       stop the sandbox (everything is kept)
 #   ./sandbox status     show whether it runs and whether SSH works
 #   ./sandbox shell      open a terminal inside the sandbox
-#   ./sandbox codex      install OpenAI's Codex in the sandbox and sign in (for the ChatGPT app)
+#   ./sandbox codex      install OpenAI's Codex in the sandbox again (setup already does it)
 #   ./sandbox doctor     check the whole setup and say what is wrong, if anything
 #   ./sandbox update     rebuild the image, keep installed tools and settings
 #   ./sandbox uninstall  remove the sandbox and its disk (SHARED_WITH_AI is kept)
@@ -170,6 +170,7 @@ cmd_setup() {
   write_known_hosts
   write_ssh_config
   if ssh_works; then
+    if [ "${AI_SANDBOX_CODEX:-yes}" != "no" ] && ! codex_installed; then install_codex || true; fi
     say ""
     say "The sandbox is running."
     say "  Shared folder on this computer:  $SHARED_DIR"
@@ -214,37 +215,23 @@ cmd_shell() {
   exec ssh -F "$SSH_CONFIG" "$NAME"
 }
 
+# Codex is the agent behind the ChatGPT app. Unlike Claude, the app does not
+# install it on the other side by itself, so the sandbox comes with it.
+# Set AI_SANDBOX_CODEX=no to leave it out.
+codex_installed() { ssh -n -F "$SSH_CONFIG" -o BatchMode=yes "$NAME" 'test -x ~/.local/bin/codex' 2>/dev/null; }
+install_codex() {
+  say "Installing Codex for the ChatGPT app (about 0.5 GB, one time)..."
+  if ssh -n -F "$SSH_CONFIG" -o BatchMode=yes "$NAME" 'ai-sandbox-codex install' >/dev/null 2>&1; then return 0; fi
+  say "Warning: Codex could not be installed. The sandbox works without it;"
+  say "the ChatGPT app needs it. To try again: ./sandbox codex"
+  return 1
+}
+
 cmd_codex() {
   need_docker
   container_running || fail "The sandbox is not running. Run: ./sandbox setup"
   ssh_works || fail "The SSH connection fails. Run: ./sandbox doctor"
-  R() { ssh -F "$SSH_CONFIG" -o BatchMode=yes "$NAME" "$@"; }
-  R 'test -x /usr/local/bin/ai-sandbox-codex' </dev/null \
-    || fail "This sandbox was set up with an older version. Run ./sandbox setup once, then try again."
-
-  say "Installing Codex inside the sandbox (OpenAI's official installer, about 0.5 GB)..."
-  R 'ai-sandbox-codex install' </dev/null || fail "Installing Codex failed, see the text above."
-
-  if R 'ai-sandbox-codex status' </dev/null; then
-    say "Codex is already signed in."
-  elif [ -t 0 ]; then
-    say ""
-    say "Now sign in. A web address and a code appear below: open the address in"
-    say "your browser, log in to ChatGPT and type in the code."
-    say ""
-    if ! ssh -t -F "$SSH_CONFIG" "$NAME" 'ai-sandbox-codex login'; then
-      say ""
-      say "Signing in did not work. Device code login may be switched off for your"
-      say "account: in ChatGPT, open Settings > Security and enable it, then run this again."
-      exit 1
-    fi
-  else
-    say "Codex is installed but not signed in. Run this in a terminal to sign in: ./sandbox codex"
-    return 0
-  fi
-  say ""
-  say "Codex is ready. In the ChatGPT app, open Settings > Connections, enable the"
-  say "host \"$NAME\" and choose a folder under /home/ai/SHARED_WITH_AI."
+  install_codex && say "Codex is installed. Sign in from the ChatGPT app."
 }
 
 # --- doctor -----------------------------------------------------------------
@@ -313,7 +300,7 @@ cmd_doctor() {
     d_summary
   fi
   if ! container_running; then
-    d_bad "The sandbox is stopped" "Run: ./sandbox start"
+    d_bad "The sandbox is stopped" "Double-click \"Set up AI sandbox\", or run: ./sandbox start"
     d_summary
   fi
   d_ok "The sandbox is running"
@@ -393,6 +380,9 @@ EOF
   else
     d_ok "Free disk space inside the sandbox: ${free:-?} GB"
   fi
+
+  if codex_installed; then d_ok "Codex is installed (needed by the ChatGPT app only)"
+  else say "  note     Codex is not installed (needed by the ChatGPT app only). To add it: ./sandbox codex"; fi
 
   if S 'curl -sS -o /dev/null -m 8 https://api.anthropic.com'; then
     d_ok "Internet access from the sandbox works"

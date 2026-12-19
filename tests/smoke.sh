@@ -19,6 +19,8 @@ export AI_SANDBOX_PORT="${AI_SANDBOX_TEST_PORT:-2299}"
 export AI_SANDBOX_CONF="$WORK/conf"
 export AI_SANDBOX_SHARED="$WORK/shared"
 export AI_SANDBOX_SSH_CONFIG="$WORK/ssh_config"
+# Codex is a 0.5 GB download; test it only when asked: CODEX=1 tests/smoke.sh
+if [ "${CODEX:-0}" = "1" ]; then export AI_SANDBOX_CODEX=yes; else export AI_SANDBOX_CODEX=no; fi
 
 NAME="$AI_SANDBOX_NAME"
 PORT="$AI_SANDBOX_PORT"
@@ -104,6 +106,11 @@ home_space() { [ "$(S 'df -Pk /home/ai | tail -n 1' | awk '{print int($4/1024)}'
 t "at least 1 GB free in the home folder"      home_space
 t "git and python are installed"               S 'git --version && python3 --version'
 t "~/.local/bin is on the PATH of a login shell" S 'bash -lc "echo \$PATH" | grep -q /home/ai/.local/bin'
+
+if [ "${CODEX:-0}" = "1" ]; then
+  t "Codex is installed and on the PATH of a login shell" S 'bash -lc "codex --version"'
+  t "Codex is told not to use its inner sandbox"  S 'grep -q "^sandbox_mode = \"danger-full-access\"" ~/.codex/config.toml'
+fi
 
 # --- shared folder ---
 in_to_out() { S 'echo from-inside > SHARED_WITH_AI/a.txt' && [ "$(cat "$SHARED/a.txt")" = "from-inside" ]; }

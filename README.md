@@ -37,7 +37,7 @@ This is a prototype. Read this table before relying on it.
 | macOS, Apple silicon, Docker Desktop | Yes: the full test script, and sessions from the Claude desktop app |
 | Windows 10 / 11 | **No.** The Windows scripts were written without a Windows machine |
 | Linux, Intel Macs | No |
-| ChatGPT / Codex app | Partly: Codex installs and runs inside the sandbox. Signing in and a session from the app have not been tried |
+| ChatGPT / Codex app | Partly, on the same Mac: the app connects and signs in. A full working session has not been checked |
 | VS Code | No. It documents SSH connections, but nobody has tried it with this |
 
 ## What you need
@@ -47,7 +47,7 @@ This is a prototype. Read this table before relying on it.
   account is needed; you can skip the sign-in. Check whether its licence terms
   cover your use.
 - **An AI app that can connect over SSH**, for example the Claude desktop app.
-- About 3 GB of free disk space.
+- About 4 GB of free disk space.
 
 ## Set up
 
@@ -68,12 +68,9 @@ This is a prototype. Read this table before relying on it.
      automatically on first connect.
    - **VS Code:** with the *Remote - SSH* extension, connect to the host
      `ai-sandbox`.
-   - **ChatGPT / Codex app:** unlike Claude, it does not install its agent in
-     the sandbox by itself. Double-click *Add Codex (ChatGPT) to AI sandbox*
-     once: it installs Codex inside the sandbox and shows a web address and a
-     code to sign in with your ChatGPT account. Then, in the app, open
-     Settings > Connections and enable the host `ai-sandbox`. If signing in
-     fails, enable device code login in ChatGPT under Settings > Security.
+   - **ChatGPT / Codex app:** Settings > Connections > enable the SSH host
+     `ai-sandbox`, then sign in when the app asks. The app does not install its
+     agent (Codex) on the other side by itself, so the sandbox comes with it.
 
 On Linux, or if you prefer a terminal, step 3 is `./sandbox setup`.
 
@@ -117,7 +114,7 @@ What this means in practice:
   that you switch on in the app are not limited by the sandbox.
 - Codex normally adds a sandbox of its own around each command, which also
   blocks the internet. That inner sandbox cannot start inside the container,
-  so *Add Codex* switches it off (`sandbox_mode = "danger-full-access"` in
+  so the setup switches it off (`sandbox_mode = "danger-full-access"` in
   Codex's settings inside the sandbox). Codex then has the same limits as any
   other agent here: the container, with open internet.
 - On macOS and Windows, Docker runs containers inside a virtual machine. On
@@ -155,7 +152,7 @@ terminal. On Windows, type `.\sandbox.cmd` instead of `./sandbox`.
 
 ```
 ./sandbox setup      set up or repair the sandbox
-./sandbox codex      install Codex in the sandbox and sign in (for the ChatGPT app)
+./sandbox codex      install Codex in the sandbox again (setup already does it)
 ./sandbox doctor     check everything and say what is wrong, if anything
 ./sandbox status     one line: running or not
 ./sandbox start      start the sandbox
@@ -178,6 +175,7 @@ Environment variables, set before running setup:
 | `AI_SANDBOX_PORT` | `2222` | Local port of the sandbox's SSH server |
 | `AI_SANDBOX_CONF` | `~/.ai-sandbox` | Where the sandbox key is kept |
 | `AI_SANDBOX_SSH_CONFIG` | `~/.ssh/config` | SSH configuration file to add the host to |
+| `AI_SANDBOX_CODEX` | `yes` | Set to `no` to leave out Codex (saves about 0.5 GB; the ChatGPT app then cannot use the sandbox) |
 | `AI_SANDBOX_NAME` | `ai-sandbox` | Name of the container and of the SSH host; change it to run a second sandbox |
 
 ## Tests

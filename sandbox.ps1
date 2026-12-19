@@ -6,7 +6,7 @@
 #   .\sandbox.cmd stop       stop the sandbox (everything is kept)
 #   .\sandbox.cmd status     show whether it runs and whether SSH works
 #   .\sandbox.cmd shell      open a terminal inside the sandbox
-#   .\sandbox.cmd codex      install OpenAI's Codex in the sandbox and sign in (for the ChatGPT app)
+#   .\sandbox.cmd codex      install OpenAI's Codex in the sandbox again (setup already does it)
 #   .\sandbox.cmd doctor     check the whole setup and say what is wrong, if anything
 #   .\sandbox.cmd update     rebuild the image, keep installed tools and settings
 #   .\sandbox.cmd uninstall  remove the sandbox and its disk (SHARED_WITH_AI is kept)
@@ -245,6 +245,7 @@ function Cmd-Setup([switch]$Pull) {
     Write-KnownHosts
     Write-SshConfig
     if (Ssh-Works) {
+        if (((Get-Setting 'AI_SANDBOX_CODEX' 'yes') -ne 'no') -and -not (Codex-Installed)) { Install-Codex | Out-Null }
         Say ''
         Say 'The sandbox is running.'
         Say "  Shared folder on this computer:  $SharedDir"
@@ -301,37 +302,25 @@ function Cmd-Uninstall {
     Say "The sandbox is removed. Your folder $SharedDir was not touched."
 }
 
+# Codex is the agent behind the ChatGPT app. Unlike Claude, the app does not
+# install it on the other side by itself, so the sandbox comes with it.
+# Set AI_SANDBOX_CODEX=no to leave it out.
+function Codex-Installed { return ((In-Sandbox 'test -x .local/bin/codex').Code -eq 0) }
+function Install-Codex {
+    Say 'Installing Codex for the ChatGPT app (about 0.5 GB, one time)...'
+    $r = Run 'ssh' @('-n', '-F', $SshConfig, '-o', 'BatchMode=yes', $Name, 'ai-sandbox-codex install')
+    if ($r.Code -eq 0) { return $true }
+    Say 'Warning: Codex could not be installed. The sandbox works without it;'
+    Say "the ChatGPT app needs it. To try again: $Me codex"
+    return $false
+}
+
 function Cmd-Codex {
     Need-Docker
     Need-Ssh
     if (-not (Container-Running)) { Fail "The sandbox is not running. Run: $Me setup" }
     if (-not (Ssh-Works)) { Fail "The SSH connection fails. Run: $Me doctor" }
-    if ((In-Sandbox 'test -x /usr/local/bin/ai-sandbox-codex').Code -ne 0) {
-        Fail "This sandbox was set up with an older version. Run $Me setup once, then try again."
-    }
-    Say "Installing Codex inside the sandbox (OpenAI's official installer, about 0.5 GB)..."
-    $r = In-Sandbox 'ai-sandbox-codex install'
-    if ($r.Out) { Say $r.Out }
-    if ($r.Code -ne 0) { Fail 'Installing Codex failed, see the text above.' }
-
-    if ((In-Sandbox 'ai-sandbox-codex status').Code -eq 0) {
-        Say 'Codex is already signed in.'
-    } else {
-        Say ''
-        Say 'Now sign in. A web address and a code appear below: open the address in'
-        Say 'your browser, log in to ChatGPT and type in the code.'
-        Say ''
-        & ssh -t -F $SshConfig $Name 'ai-sandbox-codex login'
-        if ($LASTEXITCODE -ne 0) {
-            Say ''
-            Say 'Signing in did not work. Device code login may be switched off for your'
-            Say 'account: in ChatGPT, open Settings > Security and enable it, then run this again.'
-            exit 1
-        }
-    }
-    Say ''
-    Say 'Codex is ready. In the ChatGPT app, open Settings > Connections, enable the'
-    Say "host `"$Name`" and choose a folder under /home/ai/SHARED_WITH_AI."
+    if (Install-Codex) { Say 'Codex is installed. Sign in from the ChatGPT app.' }
 }
 
 # --- doctor -------------------------------------------------------------------
@@ -393,7 +382,7 @@ function Cmd-Doctor {
         D-Summary
     }
     if (-not (Container-Running)) {
-        D-Bad 'The sandbox is stopped' @("Run: $Me start")
+        D-Bad 'The sandbox is stopped' @('Double-click "Set up AI sandbox", or run: ' + "$Me start")
         D-Summary
     }
     D-Ok 'The sandbox is running'
@@ -484,6 +473,9 @@ function Cmd-Doctor {
         if ($freeIn -lt 2) { D-Warn "Only $freeIn GB free inside the sandbox" @('Apps need about 1 GB to install their agent. Free space in Docker Desktop.') }
         else { D-Ok "Free disk space inside the sandbox: $freeIn GB" }
     }
+
+    if (Codex-Installed) { D-Ok 'Codex is installed (needed by the ChatGPT app only)' }
+    else { Say "  note     Codex is not installed (needed by the ChatGPT app only). To add it: $Me codex" }
 
     if ((In-Sandbox 'curl -sS -o /dev/null -m 8 https://api.anthropic.com').Code -eq 0) {
         D-Ok 'Internet access from the sandbox works'

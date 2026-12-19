@@ -1,10 +1,10 @@
 #!/bin/sh
 # Runs inside the sandbox, as /usr/local/bin/ai-sandbox-codex.
-# Installs OpenAI's Codex for the user "ai" and signs it in.
+# Installs OpenAI's Codex for the user "ai", so that the ChatGPT app can use
+# the sandbox. Signing in happens later, from the app. Codex keeps itself up to
+# date afterwards.
 #
-#   ai-sandbox-codex install   install or update Codex
-#   ai-sandbox-codex status    succeeds when Codex is signed in
-#   ai-sandbox-codex login     sign in with a code shown here and typed into a browser
+#   ai-sandbox-codex install   install Codex (or repair the installation)
 set -e
 export PATH="$HOME/.local/bin:$PATH"
 CONFIG="$HOME/.codex/config.toml"
@@ -30,7 +30,5 @@ case "${1:-}" in
     fi
     codex --version
     ;;
-  status) codex login status >/dev/null 2>&1 ;;
-  login)  exec codex login --device-auth ;;
-  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
