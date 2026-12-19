@@ -38,6 +38,7 @@ This is a prototype. Read this table before relying on it.
 | Windows 10 / 11 | **No.** The Windows scripts were written without a Windows machine |
 | Linux, Intel Macs | No |
 | ChatGPT / Codex app | Partly, on the same Mac: the app connects and signs in. A full working session has not been checked |
+| Google Antigravity | Yes, on the same Mac: the app connects over SSH and works in the sandbox |
 | VS Code | No. It documents SSH connections, but nobody has tried it with this |
 
 ## What you need
@@ -66,6 +67,8 @@ This is a prototype. Read this table before relying on it.
    - **Claude desktop:** Code tab > environment selector > *Add SSH
      connection* > `ai-sandbox`. Claude Code is installed in the sandbox
      automatically on first connect.
+   - **Google Antigravity:** connect over SSH to the host `ai-sandbox`. The app
+     installs what it needs in the sandbox by itself.
    - **VS Code:** with the *Remote - SSH* extension, connect to the host
      `ai-sandbox`.
    - **ChatGPT / Codex app:** Settings > Connections > enable the SSH host
